@@ -102,6 +102,7 @@ const PATH_SPEAKER: u8 = 0x30;
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static WANT_ROUTE: AtomicBool = AtomicBool::new(false);
+static SPEAKER_ONLY: AtomicBool = AtomicBool::new(false);
 static START_VOICE_AT: AtomicUsize = AtomicUsize::new(0);
 /// `Pad`: the group and its index (-1 until made).
 static GROUP: AtomicUsize = AtomicUsize::new(0);
@@ -131,6 +132,10 @@ fn cop_scanner_enabled() -> bool {
     std::env::var("LARP_DS_COP_SCANNER").map_or(true, |v| v.trim() != "0")
 }
 
+fn speaker_only_env() -> bool {
+    std::env::var("LARP_DS_SPEAKER_ONLY").is_ok_and(|v| v.trim() == "1")
+}
+
 
 
 /// Places the hooks.
@@ -158,6 +163,7 @@ pub(super) unsafe fn install(base: usize) -> Result<(), String> {
         }
     }
     BASE.store(base, Ordering::Release);
+    SPEAKER_ONLY.store(speaker_only_env(), Ordering::Release);
     LOOKUP_AT.store(base + LOOKUP, Ordering::Release);
     SEND_AT.store(base + SEND, Ordering::Release);
     PAN_SEND_AT.store(base + PAN_SEND, Ordering::Release);
@@ -259,7 +265,12 @@ extern "system" fn group_for(engine: usize, selector: u32, flag: u8) -> i32 {
     if selector == 6 && id >= 0 && ROUTED.load(Ordering::Relaxed) != 0 {
         // The television's group as the voice would have it without the
         // speaker (selector 2, the fallback's), for its second send.
-        TV_GROUP.store(original(engine, 2, flag), Ordering::Relaxed);
+        let tv = if SPEAKER_ONLY.load(Ordering::Relaxed) {
+            -1
+        } else {
+            original(engine, 2, flag)
+        };
+        TV_GROUP.store(tv, Ordering::Relaxed);
         return id;
     }
     original(engine, selector, flag)
@@ -326,7 +337,11 @@ pub(crate) fn route(on: bool) {
     if ROUTED.swap(u32::from(on), Ordering::AcqRel) != u32::from(on) {
         if on {
             EVER.store(true, Ordering::Relaxed);
-            tracing::info!("DualSense: speaker: selector 6 (phone, calls, radio) on the pad's speaker and the television, as on the PS5");
+            if SPEAKER_ONLY.load(Ordering::Relaxed) {
+                tracing::info!("DualSense: speaker: selector 6 (phone, calls, radio) on the pad's speaker only (LARP_DS_SPEAKER_ONLY=1)");
+            } else {
+                tracing::info!("DualSense: speaker: selector 6 (phone, calls, radio) on the pad's speaker and the television, as on the PS5");
+            }
         } else {
             lock(&RING).clear();
         }
